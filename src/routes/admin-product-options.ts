@@ -21,6 +21,7 @@ adminProductOptions.openapi(
                   name: z.string(),
                   code: z.string().nullable(),
                   category: z.string().nullable(),
+                  parent_id: z.number().nullable(),
                   is_combine: z.boolean(),
                   price: z.number(),
                   image_url: z.string().nullable(),
@@ -42,7 +43,7 @@ adminProductOptions.openapi(
 
       const { data: products, error } = await supabase
         .from('products')
-        .select('id, name, code, category, is_combine, price, image_url')
+        .select('id, name, code, category, parent_id, is_combine, price, image_url')
         .eq('is_active', true)
         .is('deleted_at', null)
         .order('name', { ascending: true });
@@ -58,6 +59,7 @@ adminProductOptions.openapi(
         name: string;
         code: string | null;
         category: string | null;
+        parent_id: number | null;
         is_combine: boolean;
         price: number;
         image_url: string | null;
