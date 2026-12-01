@@ -41,6 +41,7 @@ const createTransactionSchema = z.object({
   customer_place: z.string().nullable().optional(),
   customer_geo: z.object({ lat: z.number(), lng: z.number() }).nullable().optional(),
   customer_distances: z.number().nullable().optional(),
+  billed_at: z.string().nullable().optional(),
   products: z.array(transactionProductSchema),
 });
 
@@ -313,6 +314,9 @@ adminTransactions.openapi(
     method: 'get',
     path: '/calendar',
     tags: ['Admin Transactions'],
+    request: {
+      query: z.object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional() }),
+    },
     responses: {
       200: {
         description: 'Calendar transactions',
@@ -337,8 +341,11 @@ adminTransactions.openapi(
     try {
       const supabase = c.get('supabase') as any;
       const now = new Date();
-      const startDate = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
-      const endDate = new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString();
+      const month = c.req.valid('query').month
+        ?? `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+      const [year, mon] = month.split('-').map(Number);
+      const startDate = `${month}-01`;
+      const endDate = `${month}-${String(new Date(year, mon, 0).getDate()).padStart(2, '0')}`;
 
       const { data, error } = await supabase
         .from('transactions' as any)

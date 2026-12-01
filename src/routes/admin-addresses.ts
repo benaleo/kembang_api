@@ -14,6 +14,7 @@ const addressBodySchema = z.object({
   place: z.string().nullable().optional(),
   recipient_geo: z.object({ lat: z.number(), lng: z.number() }).nullable().optional(),
   recipient_distances: z.number().nullable().optional(),
+  max_delivery_cost: z.number().nullable().optional(),
   is_default: z.boolean().optional(),
 });
 
@@ -30,6 +31,7 @@ const addressSchema = z.object({
   recipient_name: z.string().nullable(),
   recipient_geo: z.any().nullable(),
   recipient_distances: z.number().nullable(),
+  max_delivery_cost: z.number().nullable().optional(),
   created_at: z.string(),
   updated_at: z.string(),
 });
