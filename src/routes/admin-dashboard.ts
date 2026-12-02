@@ -141,4 +141,90 @@ adminDashboard.openapi(
   },
 );
 
+type TopProductRow = {
+  qty: number | null;
+  products: { id: number; code: string | null; name: string } | null;
+};
+
+// Top 10 best-selling products for one calendar month (1st - last day).
+// Only approved, non-template transactions count; free (bonus) items are excluded.
+adminDashboard.openapi(
+  createRoute({
+    method: 'get',
+    path: '/top-products',
+    tags: ['Admin Dashboard'],
+    request: {
+      query: z.object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional() }),
+    },
+    responses: {
+      200: {
+        description: 'Top selling products of a month',
+        content: {
+          'application/json': {
+            schema: z.object({
+              month: z.string(),
+              data: z.array(
+                z.object({
+                  product_id: z.number(),
+                  code: z.string().nullable(),
+                  name: z.string(),
+                  qty: z.number(),
+                }),
+              ),
+            }),
+          },
+        },
+      },
+      500: {
+        description: 'Server error',
+        content: { 'application/json': { schema: z.object({ error: z.string() }) } },
+      },
+    },
+  }),
+  async (c) => {
+    const supabase = c.get('supabase') as any;
+
+    try {
+      const now = new Date();
+      const month =
+        c.req.valid('query').month ??
+        `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+      const [year, mon] = month.split('-').map(Number);
+      const start = `${month}-01`;
+      const end = `${month}-${String(new Date(year, mon, 0).getDate()).padStart(2, '0')}`;
+
+      const rows = await fetchAllRows<TopProductRow>(() =>
+        supabase
+          .from('transaction_products')
+          .select('qty, products(id, code, name), transactions!inner(date, status, template_id)')
+          .eq('is_free', false)
+          .eq('transactions.status', 'approved')
+          .is('transactions.template_id', null)
+          .gte('transactions.date', start)
+          .lte('transactions.date', end)
+          .order('id', { ascending: true }),
+      );
+
+      const totals = new Map<number, { code: string | null; name: string; qty: number }>();
+      for (const row of rows) {
+        const product = Array.isArray(row.products) ? row.products[0] : row.products;
+        if (!product) continue;
+        const current = totals.get(product.id) ?? { code: product.code, name: product.name, qty: 0 };
+        current.qty += Number(row.qty) || 0;
+        totals.set(product.id, current);
+      }
+
+      const data = [...totals.entries()]
+        .map(([product_id, v]) => ({ product_id, ...v }))
+        .sort((a, b) => b.qty - a.qty)
+        .slice(0, 10);
+
+      return c.json({ month, data }, 200);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Internal server error';
+      return c.json({ error: message }, 500);
+    }
+  },
+);
+
 export default adminDashboard;

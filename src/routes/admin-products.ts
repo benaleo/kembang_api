@@ -18,6 +18,7 @@ const productBodySchema = z.object({
   code: z.string().nullable().optional(),
   category: z.string().nullable().optional(),
   product_category_id: z.number().int().nullable().optional(),
+  parent_id: z.number().int().nullable().optional(),
   price: z.number().int().optional(),
   is_active: z.boolean().optional(),
   is_combine: z.boolean().optional(),
@@ -31,6 +32,7 @@ const productSchema = z.object({
   name: z.string(),
   category: z.string().nullable(),
   product_category_id: z.number().nullable(),
+  parent_id: z.number().nullable().optional(),
   slug: z.string(),
   price: z.number(),
   is_active: z.boolean(),
@@ -45,7 +47,31 @@ const productSchema = z.object({
 
 const productListSchema = productSchema.extend({
   stock_total: z.number().int(),
+  parent_code: z.string().nullable(),
 });
+
+// A parent must exist, not be the product itself, and not be a sub-product (one level only).
+async function validateParent(supabase: any, parentId: number | null | undefined, selfId?: number): Promise<string | null> {
+  if (parentId == null) return null;
+  if (selfId !== undefined && parentId === selfId) return 'Product cannot be its own parent';
+  const { data: parent } = await supabase
+    .from('products')
+    .select('id, parent_id')
+    .eq('id', parentId)
+    .is('deleted_at', null)
+    .maybeSingle();
+  if (!parent) return 'Parent product not found';
+  if (parent.parent_id != null) return 'Parent product cannot be a sub-product';
+  if (selfId !== undefined) {
+    const { count } = await supabase
+      .from('products')
+      .select('id', { count: 'exact', head: true })
+      .eq('parent_id', selfId)
+      .is('deleted_at', null);
+    if ((count ?? 0) > 0) return 'Product that has sub-products cannot become a sub-product';
+  }
+  return null;
+}
 
 const listProductsQuerySchema = z.object({
   keyword: z.string().optional(),
@@ -179,10 +205,18 @@ adminProducts.openapi(
         products.map((product: any) => product.id),
       );
 
+      const parentIds = [...new Set(products.map((p: any) => p.parent_id).filter((v: unknown) => v != null))];
+      const parentCodes = new Map<number, string | null>();
+      if (parentIds.length > 0) {
+        const { data: parents } = await supabase.from('products').select('id, code').in('id', parentIds);
+        for (const p of parents ?? []) parentCodes.set(p.id, p.code ?? null);
+      }
+
       return c.json({
         data: products.map((product: any) => ({
           ...withPublicImageUrl(product, c.env.R2_PUBLIC_URL),
           stock_total: stockTotals.get(product.id) ?? 0,
+          parent_code: product.parent_id != null ? parentCodes.get(product.parent_id) ?? null : null,
         })),
         total: count ?? 0,
       }, 200);
@@ -283,6 +317,9 @@ adminProducts.openapi(
     const supabase = c.get('supabase');
 
     try {
+      const parentError = await validateParent(supabase, body.parent_id);
+      if (parentError) return c.json({ error: parentError }, 400 as any);
+
       const slug = await generateUniqueProductSlug(supabase, body.name);
       const category =
         body.product_category_id != null
@@ -343,6 +380,11 @@ adminProducts.openapi(
     const supabase = c.get('supabase');
 
     try {
+      if (Object.prototype.hasOwnProperty.call(body, 'parent_id')) {
+        const parentError = await validateParent(supabase, body.parent_id, id);
+        if (parentError) return c.json({ error: parentError }, 400 as any);
+      }
+
       const updates: Record<string, unknown> = { ...body };
 
       if (Object.prototype.hasOwnProperty.call(body, 'product_category_id')) {
