@@ -21,6 +21,8 @@ adminCustomerOptions.openapi(
                   phone: z.string().nullable(),
                   address: z.string().nullable(),
                   address_detail: z.string().nullable(),
+                  subs_off_start_at: z.string().nullable(),
+                  subs_off_end_at: z.string().nullable(),
                 }),
               ),
             }),
@@ -39,11 +41,18 @@ adminCustomerOptions.openapi(
 
       // PostgREST default cap 1000 rows/request, jadi harus di-paginate biar dapet semua.
       const PAGE_SIZE = 1000;
-      const list: Array<{ id: number; name: string; phone: string | null }> = [];
+      type CustomerRow = {
+        id: number;
+        name: string;
+        phone: string | null;
+        subs_off_start_at: string | null;
+        subs_off_end_at: string | null;
+      };
+      const list: CustomerRow[] = [];
       for (let from = 0; ; from += PAGE_SIZE) {
         const { data: page, error } = await supabase
           .from('customers')
-          .select('id, name, phone')
+          .select('id, name, phone, subs_off_start_at, subs_off_end_at')
           .order('name', { ascending: true })
           .range(from, from + PAGE_SIZE - 1);
 
@@ -51,7 +60,7 @@ adminCustomerOptions.openapi(
           return c.json({ error: error.message }, 500);
         }
 
-        const rows = (page || []) as Array<{ id: number; name: string; phone: string | null }>;
+        const rows = (page || []) as CustomerRow[];
         list.push(...rows);
         if (rows.length < PAGE_SIZE) break;
       }
@@ -81,6 +90,8 @@ adminCustomerOptions.openapi(
         id: row.id,
         name: row.name,
         phone: row.phone ?? null,
+        subs_off_start_at: row.subs_off_start_at ?? null,
+        subs_off_end_at: row.subs_off_end_at ?? null,
         address: defaultByCustomer.get(row.id)?.address ?? null,
         address_detail: defaultByCustomer.get(row.id)?.address_detail ?? null,
       }));
