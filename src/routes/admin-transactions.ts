@@ -1,6 +1,7 @@
 import { OpenAPIHono, createRoute, z } from '@hono/zod-openapi';
 import { Bindings, Variables } from '../types';
 import { generateInvoice } from '../lib/invoice';
+import { activateSubscription, endSubscriptionIfRemoved, isOnLeave } from '../lib/subscription';
 
 const adminTransactions = new OpenAPIHono<{ Bindings: Bindings; Variables: Variables }>();
 
@@ -425,7 +426,10 @@ adminTransactions.openapi(
     method: 'get',
     path: '/templates/{templateId}/preview',
     tags: ['Admin Transactions'],
-    request: { params: templateIdParamSchema },
+    request: {
+      params: templateIdParamSchema,
+      query: z.object({ target_date: z.string().optional() }),
+    },
     responses: {
       200: {
         description: 'Template import preview rows',
@@ -481,9 +485,36 @@ adminTransactions.openapi(
         }
       }
 
+      // Customers on leave ("cuti") at the target date stay in the list but are flagged
+      const targetDate = c.req.valid('query').target_date;
+      const leaveByCustomerId = new Map<
+        number,
+        { start: string | null; end: string | null; note_title: string | null; note_body: string | null }
+      >();
+      if (targetDate && customerIds.length) {
+        const { data: leaves, error: leaveError } = await supabase
+          .from('customers' as any)
+          .select('id, subs_off_start_at, subs_off_end_at, note:notes!subs_off_note_id(title, body)')
+          .in('id', customerIds);
+        if (leaveError) return c.json({ error: leaveError.message }, 500);
+
+        for (const row of leaves || []) {
+          if (!isOnLeave(row, targetDate)) continue;
+          const note = Array.isArray(row.note) ? row.note[0] : row.note;
+          leaveByCustomerId.set(row.id, {
+            start: row.subs_off_start_at,
+            end: row.subs_off_end_at,
+            note_title: note?.title ?? null,
+            note_body: note?.body ?? null,
+          });
+        }
+      }
+
       return c.json(
         (templateTransactions || []).map((transaction: any) => ({
           ...transaction,
+          is_on_leave: leaveByCustomerId.has(transaction.customer_id),
+          leave: leaveByCustomerId.get(transaction.customer_id) ?? null,
           last_order_date: lastOrderByCustomerId.get(transaction.customer_id) ?? null,
           product_summary: (transaction.transaction_products || [])
             .map((product: any) => `${product.qty || 0}x ${product.product?.name || 'Unknown Product'}`)
@@ -551,9 +582,29 @@ adminTransactions.openapi(
       if (fetchError) return c.json({ error: fetchError.message }, 500);
       if (!templateTransactions?.length) return c.json({ error: 'No transactions found in template' }, 404);
 
+      // Customers on leave ("cuti") on the target date are never imported
+      const importCustomerIds = Array.from(
+        new Set(templateTransactions.map((tx: any) => tx.customer_id).filter(Boolean)),
+      );
+      const onLeaveIds = new Set<number>();
+      if (importCustomerIds.length) {
+        const { data: leaves, error: leaveError } = await supabase
+          .from('customers' as any)
+          .select('id, subs_off_start_at, subs_off_end_at')
+          .in('id', importCustomerIds);
+        if (leaveError) return c.json({ error: leaveError.message }, 500);
+        for (const row of leaves || []) {
+          if (isOnLeave(row, target_date)) onLeaveIds.add(row.id);
+        }
+      }
+      const importable = templateTransactions.filter((tx: any) => !onLeaveIds.has(tx.customer_id));
+      if (importable.length === 0) {
+        return c.json({ error: 'All selected customers are on leave' }, 400);
+      }
+
       const insertedTransactions = [];
 
-      for (const templateTransaction of templateTransactions) {
+      for (const templateTransaction of importable) {
         const { id, created_at, updated_at, transaction_products, ...transactionData } = templateTransaction;
         const { data: sequenceData, error: sequenceError } = await supabase
           .from('transaction_sequence_view' as any)
@@ -812,6 +863,10 @@ adminTransactions.openapi(
         .eq('transaction_id', createdTransaction.id)
         .order('id', { ascending: true });
 
+      if (createdTransaction.template_id) {
+        await activateSubscription(supabase, createdTransaction.customer_id);
+      }
+
       return c.json(
         {
           data: {
@@ -968,6 +1023,10 @@ adminTransactions.openapi(
         .eq('transaction_id', id)
         .order('id', { ascending: true });
 
+      if (updatedTransaction.template_id) {
+        await activateSubscription(supabase, updatedTransaction.customer_id);
+      }
+
       return c.json({
         data: {
           ...updatedTransaction,
@@ -1005,10 +1064,20 @@ adminTransactions.openapi(
       const supabase = c.get('supabase') as any;
       const { id } = c.req.valid('param');
 
+      const { data: existing } = await (supabase.from('transactions') as any)
+        .select('template_id, customer_id')
+        .eq('id', id)
+        .maybeSingle();
+
       await (supabase.from('transaction_products') as any).delete().eq('transaction_id', id);
 
       const { error } = await (supabase.from('transactions') as any).delete().eq('id', id);
       if (error) return c.json({ error: error.message }, 500);
+
+      // Removed from the subscription template -> subscription ends today
+      if (existing?.template_id) {
+        await endSubscriptionIfRemoved(supabase, existing.customer_id);
+      }
 
       return c.json({ success: true }, 200);
     } catch (err) {
