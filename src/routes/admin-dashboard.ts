@@ -25,6 +25,9 @@ adminDashboard.openapi(
     method: 'get',
     path: '/',
     tags: ['Admin Dashboard'],
+    request: {
+      query: z.object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional() }),
+    },
     responses: {
       200: {
         description: 'Dashboard aggregates',
@@ -53,12 +56,15 @@ adminDashboard.openapi(
     const supabase = c.get('supabase') as any;
 
     try {
-      // Range: first day of previous month → last day of current month (UTC)
+      // Range: first day of the month before the selected month → last day of the
+      // selected month (UTC). The selected month defaults to the current one.
       const now = new Date();
-      const fromDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
-      const toDate = new Date(
-        Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0, 23, 59, 59, 999),
-      );
+      const selected = c.req.valid('query').month;
+      const [selYear, selMonth] = selected
+        ? selected.split('-').map(Number)
+        : [now.getUTCFullYear(), now.getUTCMonth() + 1];
+      const fromDate = new Date(Date.UTC(selYear, selMonth - 2, 1));
+      const toDate = new Date(Date.UTC(selYear, selMonth, 0, 23, 59, 59, 999));
       const today = now.toISOString().split('T')[0];
 
       const [incomeRows, deliveryRows, todayRows] = await Promise.all([
